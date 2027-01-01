@@ -55,8 +55,12 @@ function sanitizeState(raw) {
     const validBaseIds = new Set(bases.map((b) => b.id));
     const validCartIds = new Set(cartridges.map((c) => c.id));
 
-    let activeBaseId = validBaseIds.has(raw.activeBaseId) ? raw.activeBaseId : (bases[0]?.id ?? null);
-    let activeCartridgeId = validCartIds.has(raw.activeCartridgeId) ? raw.activeCartridgeId : null;
+    const activeBaseId = validBaseIds.has(raw.activeBaseId)
+        ? raw.activeBaseId
+        : (bases[0]?.id ?? null);
+    const activeCartridgeId = validCartIds.has(raw.activeCartridgeId)
+        ? raw.activeCartridgeId
+        : null;
 
     return {
         bases,
@@ -108,6 +112,89 @@ function getActiveCartridge() {
 }
 
 /* ==========================================================================
+   只读同步酒馆原生 User 人设（绝对不修改或清空原生数据）
+   ========================================================================== */
+function getNativePowerUser() {
+    try {
+        const ctx = window.SillyTavern?.getContext?.();
+        if (ctx && ctx.powerUserSettings) {
+            return ctx.powerUserSettings;
+        }
+    } catch (err) {
+        console.warn("[Persona Deck] getContext failed:", err);
+    }
+    return window.power_user || null;
+}
+
+function syncNativePersonas(isAuto = false) {
+    const pu = getNativePowerUser();
+    if (!pu || !pu.personas || typeof pu.personas !== "object") {
+        if (!isAuto) showToast("未检测到原生人设");
+        return 0;
+    }
+
+    const personasMap = pu.personas;
+    const descriptionsMap = pu.persona_descriptions || {};
+    const entries = Object.entries(personasMap);
+
+    if (!entries.length) {
+        if (!isAuto) showToast("原生人设为空");
+        return 0;
+    }
+
+    let addedCount = 0;
+
+    for (const [avatarKey, rawName] of entries) {
+        if (!avatarKey) continue;
+
+        const name = String(rawName || "").trim() || avatarKey.replace(/\.[^.]+$/, "");
+        const descEntry = descriptionsMap[avatarKey];
+        let descText = "";
+        if (typeof descEntry === "string") {
+            descText = descEntry.trim();
+        } else if (descEntry && typeof descEntry === "object" && typeof descEntry.description === "string") {
+            descText = descEntry.description.trim();
+        }
+
+        const avatarUrl = `User Avatars/${encodeURIComponent(avatarKey)}`;
+
+        // 按 nativeKey 去重，避免重复导入；已有项不覆盖用户的自定义编辑
+        const exists = state.bases.some(
+            (b) => b.nativeKey === avatarKey || (!b.nativeKey && b.name === name)
+        );
+        if (exists) continue;
+
+        state.bases.push({
+            id: generateId("base"),
+            nativeKey: avatarKey,
+            avatar: avatarUrl,
+            name,
+            gender: "",
+            age: "",
+            birthday: "",
+            appearance: "",
+            personality: descText,
+            likesDislikes: "",
+            habits: "",
+        });
+        addedCount++;
+    }
+
+    if (addedCount > 0) {
+        if (!state.activeBaseId && state.bases.length > 0) {
+            state.activeBaseId = state.bases[0].id;
+        }
+        saveState(true);
+        renderBaseSection();
+        if (!isAuto) showToast(`已同步 ${addedCount} 个原生人设`);
+    } else if (!isAuto) {
+        showToast("原生人设已是最新");
+    }
+
+    return addedCount;
+}
+
+/* ==========================================================================
    提示词自动拼接与注入
    ========================================================================== */
 function buildPersonaPrompt() {
@@ -126,7 +213,7 @@ function buildPersonaPrompt() {
         if (base.birthday) meta.push(`生日：${base.birthday}`);
         if (meta.length) lines.push(meta.join(" | "));
         if (base.appearance) lines.push(`外貌特征：${base.appearance}`);
-        if (base.personality) lines.push(`核心性格：${base.personality}`);
+        if (base.personality) lines.push(`核心性格与描述：${base.personality}`);
         if (base.likesDislikes) lines.push(`喜好与雷点：${base.likesDislikes}`);
         if (base.habits) lines.push(`固定小习惯：${base.habits}`);
         blocks.push(lines.join("\n"));
@@ -245,7 +332,7 @@ function renderBaseSection() {
     } else {
         const initial = (base.name || "U").trim().slice(0, 1).toUpperCase();
         const avatarHtml = base.avatar
-            ? `<img src="${escapeHtml(base.avatar)}" alt="" />`
+            ? `<img src="${escapeHtml(base.avatar)}" alt="" onerror="this.style.display='none';this.parentElement.textContent='${escapeHtml(initial)}';" />`
             : `<span>${escapeHtml(initial)}</span>`;
 
         const metaChips = [base.gender, base.age, base.birthday]
@@ -502,7 +589,6 @@ function scrollCarouselToIndex(idx, smooth = true) {
     });
 }
 
-/* 切换启用状态时不重建轮播 DOM，保持绝对丝滑无跳动 */
 function refreshCartridgeActiveVisuals() {
     const carousel = document.getElementById("pd-carousel");
     if (!carousel) return;
@@ -600,8 +686,8 @@ function openModal(type, editId = null) {
                     <textarea class="pd-textarea" id="pd-f-appearance" placeholder="发色、瞳色、身形、穿搭风格等">${escapeHtml(item?.appearance || "")}</textarea>
                 </div>
                 <div class="pd-field">
-                    <label class="pd-label">核心性格</label>
-                    <textarea class="pd-textarea" id="pd-f-personality" placeholder="性格底色与处事方式">${escapeHtml(item?.personality || "")}</textarea>
+                    <label class="pd-label">核心性格与描述</label>
+                    <textarea class="pd-textarea" id="pd-f-personality" placeholder="性格底色、处事方式或原生人设描述">${escapeHtml(item?.personality || "")}</textarea>
                 </div>
                 <div class="pd-field">
                     <label class="pd-label">喜好与雷点</label>
@@ -751,8 +837,13 @@ function handleModalSave() {
             showToast("请填写姓名");
             return;
         }
+        const existing = modalState.editId
+            ? state.bases.find((b) => b.id === modalState.editId)
+            : null;
+
         const payload = {
             id: modalState.editId || generateId("base"),
+            nativeKey: existing?.nativeKey || undefined,
             avatar: document.getElementById("pd-f-avatar")?.value.trim() || "",
             name,
             gender: document.getElementById("pd-f-gender")?.value.trim() || "",
@@ -906,13 +997,14 @@ function mountPlugin() {
         toggleNativeMode(false);
     });
 
-    // 2. 插件主容器（弹窗直接挂载在其内部，即 #PersonaManagement 内部）
+    // 2. 插件主容器（弹窗挂载在其内部）
     const root = document.createElement("div");
     root.id = "pd-root";
     root.innerHTML = `
         <div class="pd-topbar">
             <div class="pd-brand">Persona Deck</div>
             <div class="pd-top-actions">
+                <button type="button" class="pd-icon-btn" data-action="sync-native">同步原生人设</button>
                 <button type="button" class="pd-icon-btn" data-action="import">导入</button>
                 <button type="button" class="pd-icon-btn" data-action="export">导出</button>
                 <button type="button" class="pd-icon-btn pd-native-toggle" data-action="toggle-native">原生面板</button>
@@ -927,7 +1019,7 @@ function mountPlugin() {
     `;
     container.prepend(root);
 
-    // 3. 拦截弹窗遮罩与弹窗本体的 click / mousedown / pointerdown，彻底阻止酒馆抽屉误关
+    // 3. 拦截弹窗遮罩与弹窗本体的 click / mousedown / pointerdown，阻止酒馆抽屉误关
     const backdrop = root.querySelector("#pd-modal-backdrop");
     const modalBox = root.querySelector("#pd-modal-box");
 
@@ -996,6 +1088,8 @@ function mountPlugin() {
 
             if (action === "toggle-native") {
                 toggleNativeMode(true);
+            } else if (action === "sync-native") {
+                syncNativePersonas(false);
             } else if (action === "export") {
                 exportBackup();
             } else if (action === "import") {
@@ -1077,6 +1171,11 @@ function toggleActiveCartridge(id) {
 jQuery(async () => {
     loadState();
 
+    // 首次初始化底模库为空时，自动只读导入酒馆原生人设
+    if (state.bases.length === 0) {
+        syncNativePersonas(true);
+    }
+
     if (!mountPlugin()) {
         const observer = new MutationObserver(() => {
             if (mountPlugin()) {
@@ -1087,6 +1186,13 @@ jQuery(async () => {
     }
 
     if (eventSource && event_types) {
+        if (event_types.APP_READY) {
+            eventSource.on(event_types.APP_READY, () => {
+                if (state.bases.length === 0) {
+                    syncNativePersonas(true);
+                }
+            });
+        }
         if (event_types.GENERATION_STARTED) {
             eventSource.on(event_types.GENERATION_STARTED, syncPersonaPrompt);
         }
