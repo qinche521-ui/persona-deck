@@ -1,0 +1,11 @@
+{
+"display_name": "Persona Deck (人设卡带机)",
+"loading_order": 100,
+"requires": [],
+"optional": [],
+"js": "index.js",
+"css": "style.css",
+"author": "Persona Deck",
+"version": "1.0.0",
+"homePage": ""
+}
