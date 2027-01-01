@@ -1,4 +1,4 @@
-```javascript
+javascript
 /**
  * Persona Deck (人设卡带机) - SillyTavern Third-Party Extension
  * 架构：多底模 (Base Profile) + 通用身份卡带 (Identity Cartridge) + 隐藏马甲暗线约束
@@ -1415,5 +1415,3 @@
         init();
     }
 })();
-
-```
